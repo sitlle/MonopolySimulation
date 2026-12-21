@@ -1,14 +1,25 @@
 #include "core/game_engine.hpp"
+#include "statistics/lap_csv.hpp"
+#include "statistics/lap_statistics.hpp"
 
 #include <charconv>
+#include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
 namespace {
-    template <typename UInt>
-    UInt parse_unsigned(std::string_view text, const char* name) {
+    struct RunOptions {
+        monopoly::GameConfig config;
+        std::optional<std::uint64_t> turn_limit = 100;
+        std::uint64_t seed = 42;
+        std::optional<std::string> csv_path;
+    };
+
+    template<typename UInt>
+    UInt parse_unsigned(std::string_view text, const char *name) {
         UInt value{};
         const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
         if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
@@ -16,51 +27,121 @@ namespace {
         }
         return value;
     }
-}
 
-int main(int argc, char* argv[]) {
-    try {
-        if (argc > 5) {
+    RunOptions parse_arguments(int argc, char *argv[]) {
+        if (argc > 6) {
             throw std::invalid_argument("Too many arguments");
         }
 
-        monopoly::GameConfig config;
-        std::uint64_t turns = 100;
-        std::uint64_t seed = 42;
-
-        if (argc > 1) config.player_count = parse_unsigned<std::size_t>(argv[1], "player count");
-        if (argc > 2) turns = parse_unsigned<std::uint64_t>(argv[2], "turn count");
-        if (argc > 3) seed = parse_unsigned<std::uint64_t>(argv[3], "seed");
-        if (argc > 4) config.board_size = parse_unsigned<std::uint32_t>(argv[4], "board size");
-
-        monopoly::MtRandomSource random(seed);
-        monopoly::GameEngine game(config, random);
-
-        std::cout << "V0: players=" << config.player_count
-                  << ", board=" << config.board_size << ", seed=" << seed << '\n';
-
-        for (std::uint64_t i = 0; i < turns; ++i) {
-            const auto turn = game.play_turn();
-            std::cout << "Turn " << turn.global_turn << " (round " << turn.round
-                      << "): player " << turn.player_id << " / personal turn "
-                      << turn.personal_turn << ", dice=" << turn.dice.first << '+'
-                      << turn.dice.second << ", " << turn.movement.from << " -> "
-                      << turn.movement.to;
-            if (turn.movement.start_crossings != 0) {
-                std::cout << ", start crossings=" << turn.movement.start_crossings;
+        RunOptions options;
+        if (argc > 1) {
+            options.config.player_count = parse_unsigned<std::size_t>(argv[1], "player count");
+        }
+        if (argc > 2) {
+            if (std::string_view(argv[2]) == "all") {
+                options.turn_limit.reset();
+            } else {
+                options.turn_limit = parse_unsigned<std::uint64_t>(argv[2], "turn count");
             }
-            std::cout << '\n';
         }
+        if (argc > 3) {
+            options.seed = parse_unsigned<std::uint64_t>(argv[3], "seed");
+        }
+        if (argc > 4) {
+            options.config.board_size = parse_unsigned<std::uint32_t>(argv[4], "board size");
+        }
+        if (argc > 5) {
+            options.csv_path = argv[5];
+        }
+        return options;
+    }
 
-        std::cout << "\nFinal state:\n";
-        for (const auto& player : game.state().players) {
-            std::cout << "Player " << player.id << ": position=" << player.position
-                      << ", turns=" << player.personal_turns
-                      << ", laps=" << player.completed_laps << '\n';
+    void print_turn(const monopoly::TurnResult &turn) {
+        std::cout << "Turn " << turn.global_turn << " (round " << turn.round
+                << "): player " << turn.player_id << " / personal turn "
+                << turn.personal_turn << ", dice=" << turn.dice.first << '+'
+                << turn.dice.second << ", " << turn.movement.from << " -> "
+                << turn.movement.to;
+        if (turn.movement.start_crossings != 0) {
+            std::cout << ", start crossings=" << turn.movement.start_crossings;
         }
+        std::cout << '\n';
+    }
+
+    void play_game(monopoly::GameEngine &game, const monopoly::LapStatistics &statistics,
+                   std::optional<std::uint64_t> turn_limit) {
+        while (turn_limit ? game.state().completed_turns < *turn_limit : !statistics.all_finished()) {
+            print_turn(game.play_turn());
+        }
+    }
+
+    void print_final_state(const monopoly::GameState &state) {
+        std::cout << "\nFinal state:\n";
+        for (const auto &player: state.players) {
+            std::cout << "Player " << player.id << ": position=" << player.position
+                    << ", turns=" << player.personal_turns
+                    << ", laps=" << player.completed_laps << '\n';
+        }
+    }
+
+    void print_lap_statistics(const monopoly::LapStatistics &statistics) {
+        std::cout << "\nFirst lap:\n";
+        for (std::size_t i = 0; i < statistics.players().size(); ++i) {
+            const auto &player = statistics.players()[i];
+            std::cout << "Player " << i + 1 << ": ";
+            if (player.first_finish) {
+                const auto &finish = *player.first_finish;
+                std::cout << "T=" << finish.personal_turn << ", global turn=" << finish.global_turn
+                        << ", rank=" << finish.finish_rank << '\n';
+            } else {
+                std::cout << "not finished after " << player.observed_personal_turns << " personal turns\n";
+            }
+        }
+        if (const auto first = statistics.first_player_id()) {
+            std::cout << "First player to complete a lap: " << *first << '\n';
+        }
+    }
+
+    void save_csv(const std::string &path, const monopoly::LapCsvMetadata &metadata,
+                  const monopoly::LapStatistics &statistics) {
+        std::ofstream output(path);
+        if (!output) {
+            throw std::runtime_error("Cannot open CSV output");
+        }
+        monopoly::write_lap_csv_header(output);
+        monopoly::write_lap_csv_rows(output, metadata, statistics);
+        output.close();
+        if (!output) {
+            throw std::runtime_error("Failed to close CSV output");
+        }
+        std::cout << "CSV saved to " << path << '\n';
+    }
+
+    void run_simulation(const RunOptions &options) {
+        monopoly::MtRandomSource random(options.seed);
+        monopoly::LapStatistics statistics(options.config.player_count);
+        monopoly::EventBus events;
+        events.subscribe(statistics);
+        monopoly::GameEngine game(options.config, random, &events);
+
+        std::cout << "V0: players=" << options.config.player_count
+                << ", board=" << options.config.board_size << ", seed=" << options.seed << '\n';
+        play_game(game, statistics, options.turn_limit);
+        print_final_state(game.state());
+        print_lap_statistics(statistics);
+        if (options.csv_path) {
+            save_csv(*options.csv_path, {"V0", options.config.board_size, options.seed, 1}, statistics);
+        }
+    }
+}
+
+int main(int argc, char *argv[]) {
+    try {
+        run_simulation(parse_arguments(argc, argv));
         return 0;
-    } catch (const std::exception& error) {
-        std::cerr << error.what() << "\nUsage: monopoly_simulation [players] [turns] [seed] [board_size]\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what()
+                << "\nUsage: monopoly_simulation [players] [turns|all] [seed] [board_size] [csv_path]\n";
         return 1;
     }
 }
