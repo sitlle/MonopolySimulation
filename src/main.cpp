@@ -12,6 +12,7 @@
 
 namespace {
     struct RunOptions {
+        std::string version = "V0";
         monopoly::GameConfig config;
         std::optional<std::uint64_t> turn_limit = 100;
         std::uint64_t seed = 42;
@@ -29,29 +30,37 @@ namespace {
     }
 
     RunOptions parse_arguments(int argc, char *argv[]) {
-        if (argc > 6) {
+        RunOptions options;
+        int arg = 1;
+        if (arg < argc && std::string_view(argv[arg]).starts_with("V")) {
+            options.version = argv[arg++];
+            if (options.version != "V0") {
+                throw std::invalid_argument("Unsupported version: " + options.version);
+            }
+        }
+        if (argc - arg > 5) {
             throw std::invalid_argument("Too many arguments");
         }
 
-        RunOptions options;
-        if (argc > 1) {
-            options.config.player_count = parse_unsigned<std::size_t>(argv[1], "player count");
+        if (arg < argc) {
+            options.config.player_count = parse_unsigned<std::size_t>(argv[arg++], "player count");
         }
-        if (argc > 2) {
-            if (std::string_view(argv[2]) == "all") {
+        if (arg < argc) {
+            const std::string_view turn_limit = argv[arg++];
+            if (turn_limit == "all") {
                 options.turn_limit.reset();
             } else {
-                options.turn_limit = parse_unsigned<std::uint64_t>(argv[2], "turn count");
+                options.turn_limit = parse_unsigned<std::uint64_t>(turn_limit, "turn count");
             }
         }
-        if (argc > 3) {
-            options.seed = parse_unsigned<std::uint64_t>(argv[3], "seed");
+        if (arg < argc) {
+            options.seed = parse_unsigned<std::uint64_t>(argv[arg++], "seed");
         }
-        if (argc > 4) {
-            options.config.board_size = parse_unsigned<std::uint32_t>(argv[4], "board size");
+        if (arg < argc) {
+            options.config.board_size = parse_unsigned<std::uint32_t>(argv[arg++], "board size");
         }
-        if (argc > 5) {
-            options.csv_path = argv[5];
+        if (arg < argc) {
+            options.csv_path = argv[arg];
         }
         return options;
     }
@@ -124,13 +133,13 @@ namespace {
         events.subscribe(statistics);
         monopoly::GameEngine game(options.config, random, &events);
 
-        std::cout << "V0: players=" << options.config.player_count
+        std::cout << options.version << ": players=" << options.config.player_count
                 << ", board=" << options.config.board_size << ", seed=" << options.seed << '\n';
         play_game(game, statistics, options.turn_limit);
         print_final_state(game.state());
         print_lap_statistics(statistics);
         if (options.csv_path) {
-            save_csv(*options.csv_path, {"V0", options.config.board_size, options.seed, 1}, statistics);
+            save_csv(*options.csv_path, {options.version, options.config.board_size, options.seed, 1}, statistics);
         }
     }
 }
@@ -141,7 +150,7 @@ int main(int argc, char *argv[]) {
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what()
-                << "\nUsage: monopoly_simulation [players] [turns|all] [seed] [board_size] [csv_path]\n";
+                << "\nUsage: monopoly_simulation [version] [players] [turns|all] [seed] [board_size] [csv_path]\n";
         return 1;
     }
 }
