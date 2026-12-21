@@ -3,8 +3,8 @@
 #include <stdexcept>
 
 namespace monopoly {
-    GameEngine::GameEngine(GameConfig config, RandomSource &random)
-        : config_(config), board_(config.board_size), random_(random) {
+    GameEngine::GameEngine(GameConfig config, RandomSource &random, EventBus *events)
+        : config_(config), board_(config.board_size), random_(random), events_(events) {
         if (config_.player_count == 0) {
             throw std::invalid_argument("Player count must be > 0");
         }
@@ -44,6 +44,17 @@ namespace monopoly {
         player.completed_laps += movement.start_crossings;
         ++player.personal_turns;
         advance_turn();
+
+        if (events_) {
+            const TurnContext context{result.player_id, result.personal_turn, result.global_turn, result.round};
+            events_->publish(TurnStarted{context});
+            events_->publish(DiceRolled{context, dice});
+            events_->publish(PlayerMoved{context, movement});
+            if (movement.start_crossings > 0) {
+                events_->publish(StartPassed{context, movement.start_crossings});
+            }
+            events_->publish(TurnFinished{context});
+        }
         return result;
     }
 

@@ -4,6 +4,7 @@
 #include "core/game_config.hpp"
 #include "core/game_state.hpp"
 #include "core/random_source.hpp"
+#include "events/event_bus.hpp"
 
 namespace monopoly {
     // Snapshot of one complete V0 personal turn. All turn numbers are 1-based.
@@ -18,8 +19,8 @@ namespace monopoly {
 
     class GameEngine {
     public:
-        // The injected random source must outlive this engine.
-        GameEngine(GameConfig config, RandomSource &random);
+        // The injected random source and optional event bus must outlive this engine.
+        GameEngine(GameConfig config, RandomSource &random, EventBus *events = nullptr);
 
         GameEngine(const GameEngine &) = delete;
 
@@ -38,6 +39,7 @@ namespace monopoly {
         GameConfig config_;
         Board board_;
         RandomSource &random_;
+        EventBus *events_;
         GameState state_;
     };
 } // namespace monopoly
